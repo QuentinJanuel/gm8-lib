@@ -52,6 +52,8 @@ pub struct GameAssets {
     pub rooms: AssetList<Room>,
     pub included_files: Vec<IncludedFile>,
     pub version: GameVersion,
+    /// How the reader unlocked the file, which is what the writer puts back.
+    pub layout: gamedata::Layout,
 
     /// The name the embedded DirectX DLL is extracted under at runtime, e.g. `D3DX8.dll`.
     ///
