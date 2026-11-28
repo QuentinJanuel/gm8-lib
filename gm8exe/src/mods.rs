@@ -814,7 +814,7 @@ pub fn install_channel(assets: &mut GameAssets) -> Result<(), String> {
 /// The game always carries the whole channel itself, over the socket extension, so the same patched
 /// file runs on a real runner and on an emulator that answers that extension.
 ///
-/// Handles GameMaker 8.0 and 8.1. An 8.1 runner checks its own game data and quits without a word
+/// Handles GameMaker 8.0 and 8.1, plain, antidec2-protected or UPX-packed. An 8.1 runner checks its own game data and quits without a word
 /// if any of it changed, so the writer disarms that check on the way out; see
 /// [`crate::writer::disarm_gm81_data_check`].
 pub fn patch_exe(

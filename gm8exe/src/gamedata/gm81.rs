@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Seek, SeekFrom},
+    io,
     iter::once,
 };
 
@@ -11,7 +11,7 @@ pub enum XorMethod {
 
 /// Where a GameMaker 8.1 executable keeps its game data, and the xor layer laid over it.
 ///
-/// Split out of [`check`] because the writer needs the same answer: an 8.1 file is written by
+/// Split out of the reader because the writer needs the same answer: an 8.1 file is written by
 /// writing the data and then putting the layer back, and the stream is its own inverse, so one
 /// description of it serves reading and writing both.
 #[derive(Copy, Clone)]
@@ -112,43 +112,9 @@ where
     header_at(exe, magic_pos, xor_method)
 }
 
-/// Check if this is a standard gm8.1 game by looking for the loading sequence
-/// If so, removes gm81 encryption and sets the cursor to the start of the gamedata.
-pub fn check<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::Result<bool>
-where
-    F: Copy + Fn(&str),
-{
-    let header = match find(exe.get_ref(), logger) {
-        Some(header) => header,
-        None => return Ok(false),
-    };
-    log!(logger, "Decrypting GM8.1 protection (seed1: {}, seed2: {})", header.seed1, header.seed2);
-    apply(exe.get_mut(), &header);
-    exe.set_position(header.data_start);
-    Ok(true)
-}
-
-/// Check if this is a standard gm8.1 game by looking for the default header (last-resort method)
-/// If so, removes gm81 encryption and sets the cursor to the start of the gamedata.
-pub fn check_lazy<F>(exe: &mut io::Cursor<&mut [u8]>, logger: Option<F>) -> io::Result<bool>
-where
-    F: Copy + Fn(&str),
-{
-    log!(logger, "Searching for default GM8.1 data header");
-    exe.set_position(LAZY_SEARCH_FROM);
-    let found_header = seek_value(exe, 0xF7140067)?.is_some();
-    if found_header {
-        decrypt(exe, logger, XorMethod::Normal)?;
-        exe.seek(SeekFrom::Current(20))?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
-}
-
 const LAZY_SEARCH_FROM: u64 = 3800004;
 
-/// [`check_lazy`] without touching a byte: for the runners [`find`] does not recognise (a release
+/// The last resort, without touching a byte: for the runners [`find`] does not recognise (a release
 /// candidate's, say) whose data header is simply the default one, somewhere past the runner.
 pub fn find_lazy(exe: &[u8]) -> Option<Header> {
     let pos = find_value(exe, LAZY_SEARCH_FROM, 0xF7140067)?;

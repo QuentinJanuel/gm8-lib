@@ -195,7 +195,8 @@ where
         .flatten();
 
     // Identify the game version in use and locate the gamedata header
-    let game_ver = gamedata::find(&mut exe, logger, upx_data)?;
+    let layout = gamedata::find(&mut exe, logger, upx_data)?;
+    let game_ver = layout.version();
 
     // little helper thing
     macro_rules! assert_ver {
@@ -788,6 +789,7 @@ where
         dx_dll,
         ico_file_raw,
         version: game_ver,
+        layout,
         help_dialog,
         last_instance_id,
         last_tile_id,

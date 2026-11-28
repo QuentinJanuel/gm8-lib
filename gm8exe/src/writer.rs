@@ -8,9 +8,11 @@
 use crate::{
     GameAssets, GameVersion,
     asset::{Asset, PascalString, WritePascalString},
-    gamedata::gm81,
+    gamedata::{antidec, gm81},
     reader::deflate,
 };
+
+pub use crate::gamedata::Layout;
 use byteorder::{LE, WriteBytesExt};
 use std::io::{self, Read, Write};
 
@@ -189,50 +191,9 @@ fn garbage(count: usize) -> impl Iterator<Item = u32> {
     })
 }
 
-/// Where the runner stores the *pointer* to its game data header.
-///
-/// The dword here is an offset, not the header -- a mistake worth naming, because splicing at this
-/// address produces a file whose header check passes and whose data is nowhere to be found.
-const GM80_HEADER_POINTER: usize = 0x144AC0;
-
-/// The instruction bytes `gamedata::gm80::check` matches to decide a file is a GameMaker 8.0 runner,
-/// and the offset it finds them at. The magic value follows as the operand of the CMP after them.
-const GM80_LOADING_SEQUENCE_POS: usize = 0x000A49BE;
-const GM80_LOADING_SEQUENCE: [u8; 8] = [0x8B, 0x45, 0xF4, 0xE8, 0x2A, 0xBD, 0xFD, 0xFF];
-
-/// How far the runner jumps when the header is not where the pointer said, mirroring the reader.
-const GM80_HEADER_STRIDE: usize = 10000;
-
 fn read_u32_at(exe: &[u8], at: usize) -> Option<u32> {
     let bytes = exe.get(at..at + 4)?;
     Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-}
-
-/// Finds where a standard GameMaker 8.0 executable's data begins, by the same route the reader
-/// takes: read the pointer, then hunt for the magic in strides until it turns up.
-///
-/// Returns the offset just past the sixteen-byte header -- magic, version, and eight bytes the
-/// reader steps over -- which is where the settings chunk starts and therefore where a patcher
-/// should begin writing. Returning `None` means this is not a plain 8.0 runner: UPX-packed and
-/// antidec-protected games reach their data another way and are not handled here.
-pub fn find_gamedata_start(exe: &[u8]) -> Option<usize> {
-    if exe.get(GM80_LOADING_SEQUENCE_POS..GM80_LOADING_SEQUENCE_POS + 8)? != GM80_LOADING_SEQUENCE {
-        return None
-    }
-    // Only the intact form is handled: where the check has been patched out with a NOP there is no
-    // magic to search for, and guessing one would be worse than declining.
-    if *exe.get(GM80_LOADING_SEQUENCE_POS + 8)? != 0x3D {
-        return None
-    }
-    let magic = read_u32_at(exe, GM80_LOADING_SEQUENCE_POS + 9)?;
-
-    let mut at = read_u32_at(exe, GM80_HEADER_POINTER)? as usize;
-    loop {
-        if read_u32_at(exe, at)? == magic {
-            return Some(at + 16)
-        }
-        at += GM80_HEADER_STRIDE;
-    }
 }
 
 /// Writes everything from the settings chunk to the end of the file: the whole game, minus the
@@ -337,32 +298,6 @@ pub fn gamedata_body(assets: &GameAssets, garbage_dwords: usize) -> io::Result<V
     Ok(body)
 }
 
-/// How a patched executable has to be put back together, which is not the same question for the two
-/// versions.
-///
-/// 8.0 leaves its game data in the clear, so writing one is splicing. 8.1 lays an xor stream over
-/// everything from a seed-derived offset to the end of the file, so writing one is splicing and
-/// then putting that stream back over the result.
-pub enum Layout {
-    Gm80 {
-        start: usize,
-    },
-    /// 8.1, which carries a check on its own game data -- see [`disarm_gm81_data_check`].
-    Gm81 {
-        header: gm81::Header,
-    },
-}
-
-impl Layout {
-    /// First byte of the game data: where a patcher starts writing.
-    pub fn start(&self) -> usize {
-        match self {
-            Layout::Gm80 { start } => *start,
-            Layout::Gm81 { header } => header.data_start as usize,
-        }
-    }
-}
-
 /// The 8.1 runner's check on its own game data: where the branch that acts on it lives.
 ///
 /// GameMaker 8.1 verifies the data it loads and quits without a word if any of it changed. It is
@@ -414,20 +349,6 @@ fn find_data_check(exe: &[u8]) -> Option<usize> {
     found.next().is_none().then_some(start + BEFORE.len() - 1)
 }
 
-/// Identifies a standard GameMaker 8 executable and says where its data begins.
-///
-/// Tries the two versions in the order [`crate::gamedata::find`] does, so a file cannot be read as
-/// one version and written as the other. Returning `None` means this is not a plain runner:
-/// UPX-packed and antidec-protected games reach their data another way and are not handled here.
-pub fn find_layout(exe: &[u8]) -> Option<Layout> {
-    match find_gamedata_start(exe) {
-        Some(start) => Some(Layout::Gm80 { start }),
-        None => gm81::find(exe, None::<fn(&str)>)
-            .or_else(|| gm81::find_lazy(exe))
-            .map(|header| Layout::Gm81 { header }),
-    }
-}
-
 /// The swap table the executable already carries, read straight out of the encrypted region's
 /// header, where it sits in the clear between the two runs of padding.
 ///
@@ -477,10 +398,11 @@ pub struct Encryption {
     pub garbage_dwords: usize,
 }
 
-/// Rebuilds a standard GameMaker 8 executable: the original runner, then freshly written data.
+/// Rebuilds a GameMaker 8 executable: the original runner, then freshly written data, then every
+/// protection the reader took off ([`GameAssets::layout`]) put back on.
 ///
 /// `exe` is the buffer [`crate::reader::from_exe`] was handed, *after* it ran. That matters for
-/// 8.1: the reader decrypts in place, and an 8.1 file's xor stream starts a few bytes ahead of the
+/// 8.1 and antidec2: the reader decrypts in place, and both layers start a few bytes ahead of the
 /// game data, so those bytes have to be carried across as plaintext and re-encrypted along with
 /// everything written after them. Handing this the untouched original would encrypt them twice.
 ///
@@ -488,17 +410,46 @@ pub struct Encryption {
 /// of its machine code -- the magic, the version, the patched-or-not jumps -- still says what it
 /// said before.
 pub fn to_exe(assets: &GameAssets, exe: &[u8]) -> io::Result<Vec<u8>> {
-    let layout = find_layout(exe)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a plain GameMaker 8.0 or 8.1 executable"))?;
+    let layout = assets.layout;
+    if let Layout::Antidec { gm81: Some(_), upx: true, .. } = layout {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "this GameMaker 8.1 game's runner is UPX-packed, so its data check cannot be disarmed and a \
+             patched build of it would not start",
+        ))
+    }
     let encryption = original_encryption(exe, layout.start())
         .unwrap_or(Encryption { swap_table: default_swap_table(), garbage_dwords: GARBAGE_DWORDS });
     let mut out = exe[..layout.start()].to_vec();
     out.extend_from_slice(&write_gamedata(assets, &encryption)?);
-    if let Layout::Gm81 { header } = &layout {
-        gm81::apply(&mut out, header);
-        // After the xor, not before: the runner reads this as machine code, so what has to say
-        // `JMP` is the byte in the finished file.
-        disarm_gm81_data_check(&mut out)?;
+    match layout {
+        Layout::Gm80 { .. } => (),
+        Layout::Gm81 { header } => {
+            gm81::apply(&mut out, &header);
+            // After the xor, not before: the runner reads this as machine code, so what has to say
+            // `JMP` is the byte in the finished file.
+            disarm_gm81_data_check(&mut out)?;
+        },
+        Layout::Antidec { settings, gm81, .. } => {
+            // I Wanna Play Online pads to whole dwords too: the mask walk is aligned to the file's end.
+            // Before the xor layer, which leaves a partial last dword alone and so would mangle it.
+            out.resize(out.len().next_multiple_of(4), 0);
+            if let Some(header) = gm81 {
+                gm81::apply(&mut out, &header);
+                // shortcut: no unpacked protected 8.1 game has been run patched; its runner is rebuilt,
+                // so the check is trusted only where its code is found, once, ahead of the data.
+                let runner = settings.exe_load_offset as usize;
+                let at = find_data_check(&out[..runner]).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "this protected GameMaker 8.1 runner's data check was not found, so a patched \
+                         build of it would not start",
+                    )
+                })?;
+                out[at] = 0xEB;
+            }
+            antidec::encrypt(&mut out, settings);
+        },
     }
     Ok(out)
 }

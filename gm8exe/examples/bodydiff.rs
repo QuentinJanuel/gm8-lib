@@ -39,7 +39,8 @@ struct Layout {
 }
 
 fn layout(exe: &[u8]) -> Layout {
-    let data_start = writer::find_layout(exe).expect("not a plain GameMaker 8.0 or 8.1 executable").start();
+    let data_start =
+        reader::from_exe(exe.to_vec(), None::<fn(&str)>, false, false).expect("not a GameMaker 8 executable").layout.start();
     let mut c = Cursor::new(exe);
     c.set_position(data_start as u64);
     let settings_len = c.read_u32::<LE>().unwrap() as i64;
@@ -62,7 +63,8 @@ fn layout(exe: &[u8]) -> Layout {
 fn original_body(exe: &mut [u8]) -> Vec<u8> {
     // 8.1 lays an xor stream over the whole tail of the file. Take it off and what is underneath is
     // laid out exactly the way 8.0 is, so everything below this line is version-blind.
-    if let Some(writer::Layout::Gm81 { header }) = writer::find_layout(exe) {
+    let found = reader::from_exe(exe.to_vec(), None::<fn(&str)>, false, false).expect("layout").layout;
+    if let writer::Layout::Gm81 { header } = found {
         gm81::apply(exe, &header);
     }
     let l = layout(exe);
@@ -341,7 +343,7 @@ fn report(original: &[Section], ours: &[Section]) -> usize {
 /// DLL the runner extracts by name. Deflated data is compared by what it inflates to, as everywhere
 /// else here.
 fn head_report(exe: &mut [u8], assets: &gm8exe::GameAssets) {
-    let layout = writer::find_layout(exe).expect("layout");
+    let layout = reader::from_exe(exe.to_vec(), None::<fn(&str)>, false, false).expect("layout").layout;
     if let writer::Layout::Gm81 { header } = &layout {
         gm81::apply(exe, header);
     }
@@ -380,7 +382,7 @@ fn main() {
     let assets = reader::from_exe(exe.clone(), None::<fn(&str)>, false, true).expect("could not read the game");
     // The same encryption the writer would pick for this game, so the garbage row lines up and a
     // difference below it is a real one.
-    let start = writer::find_layout(&exe).expect("layout").start();
+    let start = assets.layout.start();
     let mut plain = exe.clone();
     let _ = reader::from_exe(&mut plain, None::<fn(&str)>, false, true).expect("could not read the game");
     let encryption = writer::original_encryption(&plain, start).expect("could not read this game's own encryption");

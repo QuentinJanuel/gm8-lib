@@ -122,3 +122,20 @@ pub fn decrypt(data: &mut io::Cursor<&mut [u8]>, settings: Metadata) -> io::Resu
     data.set_position(offset as u64);
     Ok(true)
 }
+
+/// Puts antidec2's encryption back over everything from the data header to the end of `data`:
+/// the inverse of [`decrypt`], walked in the same order because the masks do not depend on the data.
+///
+/// The walk is aligned to the end of the file, so `data` should be a whole number of dwords long,
+/// as I Wanna Play Online's converter makes it before encrypting.
+pub fn encrypt(data: &mut [u8], settings: Metadata) {
+    let offset = (settings.exe_load_offset + settings.header_start) as usize;
+    let mut xor_mask = settings.xor_mask;
+    let mut add_mask = settings.add_mask;
+    for chunk in data[offset - 4..].rchunks_exact_mut(4) {
+        let value = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        chunk.copy_from_slice(&((value.swap_bytes().wrapping_sub(add_mask)) ^ xor_mask).to_le_bytes());
+        xor_mask = xor_mask.wrapping_sub(settings.sub_mask);
+        add_mask = add_mask.swap_bytes().wrapping_add(1);
+    }
+}

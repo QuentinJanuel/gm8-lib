@@ -30,7 +30,7 @@
 use byteorder::{LE, ReadBytesExt};
 use gm8exe::{
     gamedata::{gm80, gm81},
-    writer,
+    reader, writer,
 };
 use std::io::{Cursor, Seek, SeekFrom};
 
@@ -41,7 +41,8 @@ fn main() {
     let regarbage: Option<usize> = args.next().map(|n| n.parse().expect("garbage"));
 
     let original = std::fs::read(&path).expect("read");
-    let layout = writer::find_layout(&original).expect("not a plain GameMaker 8 executable");
+    let layout =
+        reader::from_exe(original.to_vec(), None::<fn(&str)>, false, false).expect("not a GameMaker 8 executable").layout;
 
     let mut plain = original.clone();
     if let writer::Layout::Gm81 { header } = &layout {

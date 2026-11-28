@@ -45,7 +45,7 @@ pub unsafe extern "C" fn detect(ptr: *mut u8, len: usize) -> i32 {
         Err(_) => return NONE,
     };
 
-    match gamedata::find(&mut exe, logger, upx_data) {
+    match gamedata::find(&mut exe, logger, upx_data).map(|layout| layout.version()) {
         Ok(GameVersion::GameMaker8_0) => GM80,
         Ok(GameVersion::GameMaker8_1) => GM81,
         Err(_) => NONE, // every failure means "not a file I understand"
