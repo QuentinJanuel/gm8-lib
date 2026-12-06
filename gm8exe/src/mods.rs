@@ -268,9 +268,15 @@ fn insert_into(
             ))
         }
 
+        // GameMaker 8 reads code that opens with a block as that block alone, and refuses what
+        // follows it ("Program ends before end of the code"). The braces only matter for a braceless
+        // branch, which cannot be the first statement, so there they are left out.
+        let braces = !opens_code(&source[..start]);
         let mut spliced: Vec<u8> = Vec::with_capacity(source.len() + 32);
         spliced.extend_from_slice(&source[..start]);
-        spliced.push(b'{');
+        if braces {
+            spliced.push(b'{');
+        }
         for call in &edit.before {
             spliced.extend_from_slice(call.as_bytes());
             spliced.extend_from_slice(b"();");
@@ -295,7 +301,9 @@ fn insert_into(
                 spliced.extend_from_slice(b"();");
             }
         }
-        spliced.push(b'}');
+        if braces {
+            spliced.push(b'}');
+        }
         spliced.extend_from_slice(&source[end_now..]);
 
         let grew = spliced.len() as isize - source.len() as isize;
@@ -303,6 +311,23 @@ fn insert_into(
         applied.entry(at).or_default().push((start, end, grew));
     }
     Ok(())
+}
+
+/// Whether nothing but whitespace and comments comes before this point of a piece of code.
+fn opens_code(mut prefix: &[u8]) -> bool {
+    loop {
+        prefix = &prefix[prefix.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(prefix.len())..];
+        if let Some(rest) = prefix.strip_prefix(b"//") {
+            prefix = rest.iter().position(|&b| b == b'\n').map_or(&[][..], |i| &rest[i..]);
+        } else if let Some(rest) = prefix.strip_prefix(b"/*") {
+            match rest.windows(2).position(|w| w == b"*/") {
+                Some(i) => prefix = &rest[i + 2..],
+                None => return true,
+            }
+        } else {
+            return prefix.is_empty();
+        }
+    }
 }
 
 impl std::fmt::Display for Where {
@@ -919,8 +944,22 @@ mod tests {
     #[test]
     fn an_insertion_runs_after_or_before_its_statement() {
         let source = "a = 1;\nb = 2;";
-        assert_eq!(spliced(source, vec![insert(at(source, "a = 1;"), "after", "m_ins")]), "{a = 1;;m_ins();}\nb = 2;");
+        assert_eq!(spliced(source, vec![insert(at(source, "a = 1;"), "after", "m_ins")]), "a = 1;;m_ins();\nb = 2;");
         assert_eq!(spliced(source, vec![insert(at(source, "b = 2;"), "before", "m_ins")]), "a = 1;\n{m_ins();b = 2;}");
+    }
+
+    /// GameMaker 8 refuses code that opens with a block and goes on after it, so the first
+    /// statement, past any comments, is spliced bare; the braces are only needed further in.
+    #[test]
+    fn an_insertion_on_the_first_statement_adds_no_braces() {
+        let source = "/* a */ // b\n sound_stop_all();\nx = 1;";
+        assert_eq!(
+            spliced(source, vec![
+                insert(at(source, "sound_stop_all();"), "after", "m_one"),
+                insert(at(source, "x = 1;"), "after", "m_two"),
+            ]),
+            "/* a */ // b\n sound_stop_all();;m_one();\n{x = 1;;m_two();}",
+        );
     }
 
     /// The braces are what keep a braceless branch a branch. Without them this would read as
@@ -945,7 +984,7 @@ mod tests {
                 insert(at(source, "a = 1;"), "before", "second"),
                 insert(at(source, "a = 1;"), "after", "fourth"),
             ],),
-            "{first();second();a = 1;;third();fourth();}",
+            "first();second();a = 1;;third();fourth();",
         );
     }
 
@@ -960,7 +999,7 @@ mod tests {
                 insert(at(source, "if (x) { a = 1; }"), "after", "outer"),
                 insert(at(source, "a = 1;"), "after", "inner"),
             ],),
-            "{if (x) { {a = 1;;inner();} };outer();}",
+            "if (x) { {a = 1;;inner();} };outer();",
         );
     }
 
@@ -971,7 +1010,7 @@ mod tests {
         let source = "sound_stop_all();\nsound_play(sndOnDeath);";
         assert_eq!(
             spliced(source, vec![insert(at(source, "sound_stop_all();"), "instead", "m_skip")]),
-            "{m_skip();}\nsound_play(sndOnDeath);",
+            "m_skip();\nsound_play(sndOnDeath);",
         );
     }
 
@@ -997,7 +1036,7 @@ mod tests {
                 insert(at(source, "a = 1;"), "instead", "second"),
                 insert(at(source, "a = 1;"), "after", "third"),
             ]),
-            "{first();second();;third();}",
+            "first();second();;third();",
         );
     }
 
@@ -1011,7 +1050,7 @@ mod tests {
                 insert(at(source, "if (x) { sound_stop_all(); }"), "after", "outer"),
                 insert(at(source, "sound_stop_all();"), "instead", "m_skip"),
             ]),
-            "{if (x) { {m_skip();} };outer();}",
+            "if (x) { {m_skip();} };outer();",
         );
     }
 
@@ -1046,7 +1085,7 @@ mod tests {
 
         let actions = &objects[0].as_ref().unwrap().events[9][0].1;
         assert_eq!(String::from_utf8_lossy(&actions[0].param_strings[0].0), "a = 1;");
-        assert_eq!(String::from_utf8_lossy(&actions[1].param_strings[0].0), "{m_skip();}");
+        assert_eq!(String::from_utf8_lossy(&actions[1].param_strings[0].0), "m_skip();");
     }
 
     /// Where a GameMaker 8 game arms its room music, and the one kind of code that is neither a
@@ -1099,11 +1138,11 @@ mod tests {
 
         let room = rooms[0].as_ref().unwrap();
         let text = |s: &PascalString| String::from_utf8_lossy(&s.0).into_owned();
-        assert_eq!(text(&room.creation_code), "{global.area = 2;;m_area();}");
+        assert_eq!(text(&room.creation_code), "global.area = 2;;m_area();");
         // The other instance in the same room is untouched, which is the whole point of routing by
         // position: one buffer per placement.
         assert_eq!(text(&room.instances[0].creation_code), "x = 1;");
-        assert_eq!(text(&room.instances[1].creation_code), "{m_guard();}");
+        assert_eq!(text(&room.instances[1].creation_code), "m_guard();");
     }
 
     #[test]
@@ -1114,8 +1153,8 @@ mod tests {
             insert("loadGame#s,0,6".into(), "after", "two"),
         ])
         .unwrap();
-        assert_eq!(body(&scripts, "saveGame"), "{a = 1;;one();}");
-        assert_eq!(body(&scripts, "loadGame"), "{b = 2;;two();}");
+        assert_eq!(body(&scripts, "saveGame"), "a = 1;;one();");
+        assert_eq!(body(&scripts, "loadGame"), "b = 2;;two();");
     }
 
     /// Every refusal, because a wrong offset silently edits a game in the wrong place and the
@@ -1162,9 +1201,9 @@ mod tests {
         insert_into(&mut scripts, &mut Vec::new(), &mut Vec::new(), vec![insert(at, "after", "m_ins")]).unwrap();
 
         let out = scripts[0].as_ref().unwrap().source.0.as_ref();
-        // The comment is byte-for-byte what it was, and the statement is wrapped where it stood.
+        // The comment is byte-for-byte what it was, and the statement is spliced where it stood.
         assert_eq!(&out[..8], b"//\x93\xfa\x96{\x8c\xea");
-        assert_eq!(&out[8..], b"\r\n{a = 1;;m_ins();}");
+        assert_eq!(&out[8..], b"\r\na = 1;;m_ins();");
     }
 
     /// What the mapper writes, the installer reads: a token taken from real mapped output lands on
