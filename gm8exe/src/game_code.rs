@@ -22,8 +22,9 @@ use gml_parser::{
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
-/// Bumped with `GAME_CODE_FORMAT` in the protocol, never on its own.
-pub const FORMAT: u32 = 4;
+/// Bumped with `GAME_CODE_FORMAT` in the protocol, never on its own. Format 5 changed nothing here:
+/// the GameMaker Studio producer started filling in `events` and `rooms`.
+pub const FORMAT: u32 = 5;
 
 /// The protocol's event names in GameMaker 8's numbering, the same table as `GM8_EVENTS`.
 const EVENTS: [(&str, usize, u32); 6] =
