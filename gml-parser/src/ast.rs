@@ -567,6 +567,9 @@ impl<'a> AST<'a> {
                 }
             },
 
+            // An assignment may start with an instance id, eg: 100001 .x = 400;
+            Token::Real(_) => Ok(Some(AST::read_binary_tree(lex, Some(token), true)?)),
+
             _ => return Err(Error::new(format!("Invalid token at beginning of expression: {:?}", token))),
         };
 
@@ -1586,6 +1589,30 @@ mod tests {
                 })),
             ]),
         )
+    }
+
+    #[test]
+    fn real_deref_assign() {
+        // a statement may start with an instance id: the space keeps the period out of the number
+        assert_ast(
+            "166236 .vspeed=-8",
+            Some(vec![Expr::Binary(Box::new(BinaryExpr {
+                op: Operator::Assign,
+                left: Expr::Binary(Box::new(BinaryExpr {
+                    op: Operator::Deref,
+                    left: Expr::LiteralReal(166236.0),
+                    right: Expr::LiteralIdentifier(b"vspeed"),
+                })),
+                right: Expr::Unary(Box::new(UnaryExpr { op: Operator::Subtract, child: Expr::LiteralReal(8.0) })),
+            }))]),
+        )
+    }
+
+    #[test]
+    fn real_without_assign() {
+        // a bare number is still not a statement
+        assert!(AST::new(b"166236 .vspeed").is_err());
+        assert!(AST::new(b"1").is_err())
     }
 
     #[test]
